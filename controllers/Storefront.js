@@ -737,6 +737,7 @@ router.get("/pages/:slug", async (req, res) => {
     }
 
     const orgSlug =
+      req.get("x-organization-slug") ||
       req.get("x-org-slug") ||
       req.query.org ||
       process.env.DEFAULT_ORG_SLUG ||
