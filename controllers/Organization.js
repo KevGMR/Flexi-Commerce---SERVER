@@ -642,24 +642,25 @@ router.put("/:organizationId", verifyToken, async (req, res) => {
       const current = org.website || {};
 
       // Only allow known keys — prevents accidentally writing arbitrary fields
-      const allowed = [
-        "subdomain",
-        "domain",
-        "domainVerified",
-        "domainVerification",
-        "published",
-        "logoUrl",
-        "faviconUrl",
-        "tagline",
-        "primaryColor",
-        "accentColor",
-        "headerLayout",
-        "navigation",
-        "footer",
-        "homepage",
-        "announcement",
-        "paymentMethods",
-      ];
+     const allowed = [
+      "subdomain",
+      "domain",
+      "domainVerified",
+      "domainVerification",
+      "published",
+      "logoUrl",
+      "faviconUrl",
+      "tagline",
+      "primaryColor",
+      "accentColor",
+      "fontPairing",
+      "headerLayout",
+      "navigation",
+      "footer",
+      "homepage",
+      "announcement",
+      "paymentMethods",
+    ];
 
       const nextWebsite = { ...current };
       for (const key of allowed) {
