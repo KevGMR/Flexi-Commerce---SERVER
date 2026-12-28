@@ -1,15 +1,6 @@
+// server/services/daraja.js
 const axios = require("axios");
 const crypto = require("crypto");
-
-/**
- * Safaricom Daraja M-Pesa client.
- *
- * Per-org credentials are passed in on every call (extracted from the
- * Organization model after decrypting its daraja subdocument).
- *
- * No global state besides a small in-memory token cache keyed by
- * organizationId + environment.
- */
 
 const SANDBOX_BASE = "https://sandbox.safaricom.co.ke";
 const PRODUCTION_BASE = "https://api.safaricom.co.ke";
@@ -22,14 +13,19 @@ function baseUrlFor(environment) {
 // OAuth token cache
 // ---------------------------------------------------------------------------
 
-const tokenCache = new Map(); // key: `${orgId}:${env}` → { token, expiresAt }
+const tokenCache = new Map();
 
-function tokenCacheKey(organizationId, environment) {
-  return `${String(organizationId)}:${environment}`;
+function tokenCacheKey(organizationId, environment, consumerKey) {
+  const k = crypto
+    .createHash("sha256")
+    .update(String(consumerKey || ""))
+    .digest("hex")
+    .slice(0, 12);
+  return `${String(organizationId)}:${environment}:${k}`;
 }
 
 async function getAccessToken({ organizationId, environment, consumerKey, consumerSecret }) {
-  const key = tokenCacheKey(organizationId, environment);
+  const key = tokenCacheKey(organizationId, environment, consumerKey);   // ← 3 args now
   const cached = tokenCache.get(key);
   if (cached && cached.expiresAt > Date.now() + 30_000) {
     return cached.token;
@@ -38,10 +34,26 @@ async function getAccessToken({ organizationId, environment, consumerKey, consum
   const auth = Buffer.from(`${consumerKey}:${consumerSecret}`).toString("base64");
   const url = `${baseUrlFor(environment)}/oauth/v1/generate?grant_type=client_credentials`;
 
-  const res = await axios.get(url, {
-    headers: { Authorization: `Basic ${auth}` },
-    timeout: 15_000,
-  });
+  let res;
+  try {
+    res = await axios.get(url, {
+      headers: { Authorization: `Basic ${auth}` },
+      timeout: 15_000,
+    });
+  } catch (err) {
+    console.error("[daraja:oauth] full error", {
+      status: err?.response?.status,
+      statusText: err?.response?.statusText,
+      body: err?.response?.data,
+    });
+    throw new Error(
+      `daraja OAuth failed [${err?.response?.status || "no-status"}]: ${
+        typeof err?.response?.data === "object"
+          ? JSON.stringify(err.response.data)
+          : err?.response?.data || err.message
+      }`,
+    );
+  }
 
   const token = res.data?.access_token;
   const expiresIn = Number(res.data?.expires_in) || 3599;
@@ -50,38 +62,24 @@ async function getAccessToken({ organizationId, environment, consumerKey, consum
     throw new Error("Daraja: no access_token in OAuth response");
   }
 
-  tokenCache.set(key, {
-    token,
-    expiresAt: Date.now() + expiresIn * 1000,
-  });
-
+  tokenCache.set(key, { token, expiresAt: Date.now() + expiresIn * 1000 });
   return token;
 }
 
-/**
- * Invalidate a cached token — call after a 401 so the next request re-fetches.
- */
-function invalidateToken(organizationId, environment) {
-  tokenCache.delete(tokenCacheKey(organizationId, environment));
+function invalidateToken(organizationId, environment, consumerKey) {
+  // 3 args now — matches getAccessToken.
+  tokenCache.delete(tokenCacheKey(organizationId, environment, consumerKey));
 }
 
 // ---------------------------------------------------------------------------
 // STK password + timestamp
 // ---------------------------------------------------------------------------
 
-/**
- * Daraja requires the password to be base64(shortcode + passkey + timestamp)
- * where timestamp is YYYYMMDDHHmmss in East Africa Time (UTC+3).
- */
 function generateStkPassword(shortcode, passkey, timestamp) {
   return Buffer.from(`${shortcode}${passkey}${timestamp}`).toString("base64");
 }
 
-/**
- * Generates the Daraja timestamp string in EAT (UTC+3), no DST.
- */
 function generateTimestamp(date = new Date()) {
-  // Shift to EAT, then format in UTC components.
   const eat = new Date(date.getTime() + 3 * 60 * 60 * 1000);
   const pad = (n) => String(n).padStart(2, "0");
   return (
@@ -98,10 +96,6 @@ function generateTimestamp(date = new Date()) {
 // Phone normalization
 // ---------------------------------------------------------------------------
 
-/**
- * Daraja expects MSISDN in the format 2547XXXXXXXX or 2541XXXXXXXX (12 digits).
- * Accepts: 07XXXXXXXX, 01XXXXXXXX, +254..., 254..., 00254...
- */
 function normalizePhone(input) {
   if (!input) return null;
   let s = String(input).replace(/[^\d+]/g, "");
@@ -117,24 +111,6 @@ function normalizePhone(input) {
 // STK Push
 // ---------------------------------------------------------------------------
 
-/**
- * Initiate an STK push.
- *
- * @param {Object} params
- * @param {string|ObjectId} params.organizationId
- * @param {"sandbox"|"production"} params.environment
- * @param {string} params.consumerKey       (decrypted)
- * @param {string} params.consumerSecret    (decrypted)
- * @param {string} params.shortcode         e.g. "174379"
- * @param {string} params.passkey           (decrypted)
- * @param {string} params.phone             any format; normalized internally
- * @param {number} params.amount            integer KES
- * @param {string} params.accountReference  short string, shown on the STK prompt
- * @param {string} params.transactionDesc   short string
- * @param {string} params.callbackUrl       full public HTTPS URL
- *
- * @returns {Promise<{ checkoutRequestId, merchantRequestId, responseCode, responseDescription, customerMessage, raw }>}
- */
 async function initiateStkPush({
   organizationId,
   environment,
@@ -147,6 +123,7 @@ async function initiateStkPush({
   accountReference,
   transactionDesc,
   callbackUrl,
+  transactionType,       // ← CORRECT param (was `initiateStkPush`, which was a typo)
 }) {
   if (!organizationId) throw new Error("daraja: organizationId required");
   if (!consumerKey || !consumerSecret) throw new Error("daraja: missing consumer credentials");
@@ -167,19 +144,18 @@ async function initiateStkPush({
   const password = generateStkPassword(shortcode, passkey, timestamp);
 
   const token = await getAccessToken({
-    organizationId,
-    environment,
-    consumerKey,
-    consumerSecret,
+    organizationId, environment, consumerKey, consumerSecret,
   });
 
   const url = `${baseUrlFor(environment)}/mpesa/stkpush/v1/processrequest`;
+
+  const resolvedTransactionType = transactionType || "CustomerPayBillOnline";
 
   const body = {
     BusinessShortCode: shortcode,
     Password: password,
     Timestamp: timestamp,
-    TransactionType: "CustomerPayBillOnline",
+    TransactionType: resolvedTransactionType,
     Amount: amountInt,
     PartyA: msisdn,
     PartyB: shortcode,
@@ -188,6 +164,20 @@ async function initiateStkPush({
     AccountReference: String(accountReference || "Order").slice(0, 12),
     TransactionDesc: String(transactionDesc || "Payment").slice(0, 13),
   };
+
+  console.log("[daraja:stk] sending", {
+    url,
+    environment,
+    BusinessShortCode: shortcode,
+    TransactionType: resolvedTransactionType,
+    Amount: amountInt,
+    PartyA: msisdn,
+    PartyB: shortcode,
+    CallBackURL: callbackUrl,
+    AccountReference: body.AccountReference,
+    TransactionDesc: body.TransactionDesc,
+    // Password omitted intentionally — it's derived from the passkey
+  });
 
   let res;
   try {
@@ -199,18 +189,36 @@ async function initiateStkPush({
       timeout: 30_000,
     });
   } catch (err) {
-    // 401 → drop cached token so the next attempt re-fetches
     if (err?.response?.status === 401) {
-      invalidateToken(organizationId, environment);
+      invalidateToken(organizationId, environment, consumerKey);
     }
-    const detail = err?.response?.data || err.message;
+
+    const safaricomBody = err?.response?.data;
+    const safaricomCode = safaricomBody?.errorCode;
+    const safaricomMessage =
+      safaricomBody?.errorMessage ||
+      safaricomBody?.ResponseDescription ||
+      null;
+
+    console.error("[daraja:stk] FAILED", {
+      status: err?.response?.status,
+      statusText: err?.response?.statusText,
+      safaricomCode,
+      safaricomMessage,
+      safaricomBody,
+      sentTransactionType: resolvedTransactionType,
+      sentShortcode: shortcode,
+      sentEnvironment: environment,
+    });
+
     const wrapped = new Error(
-      `daraja STK push failed: ${
-        typeof detail === "object" ? JSON.stringify(detail) : detail
-      }`,
+      `daraja STK push failed [${err?.response?.status || "no-status"}` +
+        `${safaricomCode ? ` / ${safaricomCode}` : ""}]: ` +
+        `${safaricomMessage || (typeof safaricomBody === "object" ? JSON.stringify(safaricomBody) : safaricomBody) || err.message}`,
     );
-    wrapped.raw = err?.response?.data;
+    wrapped.raw = safaricomBody;
     wrapped.status = err?.response?.status;
+    wrapped.code = safaricomCode;
     throw wrapped;
   }
 
@@ -227,28 +235,15 @@ async function initiateStkPush({
 }
 
 // ---------------------------------------------------------------------------
-// Callback payload parsing
+// Callback parsing
 // ---------------------------------------------------------------------------
 
-/**
- * Normalize the STK callback body into a flat shape we can act on.
- *
- * Shape of a typical callback:
- *   { Body: { stkCallback: {
- *       MerchantRequestID, CheckoutRequestID, ResultCode, ResultDesc,
- *       CallbackMetadata: { Item: [{ Name, Value }, ...] }
- *   }}}
- */
 function parseStkCallback(body) {
   const cb = body?.Body?.stkCallback;
-  if (!cb) {
-    return { ok: false, error: "Missing Body.stkCallback" };
-  }
+  if (!cb) return { ok: false, error: "Missing Body.stkCallback" };
 
   const resultCode = Number(cb.ResultCode);
-  const items = Array.isArray(cb.CallbackMetadata?.Item)
-    ? cb.CallbackMetadata.Item
-    : [];
+  const items = Array.isArray(cb.CallbackMetadata?.Item) ? cb.CallbackMetadata.Item : [];
 
   const meta = {};
   for (const item of items) {
@@ -263,7 +258,7 @@ function parseStkCallback(body) {
     checkoutRequestId: cb.CheckoutRequestID,
     amount: meta.Amount,
     mpesaReceiptNumber: meta.MpesaReceiptNumber,
-    transactionDate: meta.TransactionDate, // numeric YYYYMMDDHHmmss
+    transactionDate: meta.TransactionDate,
     phoneNumber: meta.PhoneNumber,
     raw: body,
   };

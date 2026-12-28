@@ -16,11 +16,7 @@ const dns = require("dns");
 dns.setServers(["8.8.8.8", "1.1.1.1"]);
 
 (async () => {
-  const uri =
-    process.env.MONGODB_URI ||
-    process.env.MONGO_URI ||
-    process.env.DATABASE_URL ||
-    process.env.DB_URI;
+  const uri = process.env.MONGO_URI;
 
   if (!uri) {
     console.error(

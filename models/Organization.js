@@ -53,16 +53,74 @@ const organizationSchema = new Schema(
         error: { type: String, default: "" },
       },
       published: { type: Boolean, default: false },
-
       logoUrl: String,
       faviconUrl: String,
       tagline: String,
       primaryColor: { type: String, default: "#111111" },
       accentColor: { type: String, default: "#2563eb" },
+      primaryColor: { type: String, default: "#111111" },
+      accentColor: { type: String, default: "#2563eb" },
+      fontPairing: {
+        type: String,
+        enum: ["modern", "editorial", "luxury", "mono"],
+        default: "modern",
+      },
       headerLayout: {
         type: String,
         enum: ["centered", "left"],
         default: "left",
+      },
+      navigation: {
+        type: [
+          {
+            _id: false,
+            label: { type: String, trim: true },
+            href: { type: String, trim: true },
+          },
+        ],
+        default: [
+          { label: "Shop", href: "/products" },
+          { label: "Collections", href: "/collections" },
+        ],
+      },
+      footer: {
+        shopLinks: {
+          type: [
+            {
+              _id: false,
+              label: { type: String, trim: true },
+              href: { type: String, trim: true },
+            },
+          ],
+          default: [
+            { label: "Shop", href: "/products" },
+            { label: "Collections", href: "/collections" },
+            { label: "Cart", href: "/cart" },
+          ],
+        },
+        infoLinks: {
+          type: [
+            {
+              _id: false,
+              label: { type: String, trim: true },
+              href: { type: String, trim: true },
+            },
+          ],
+          default: [
+            { label: "About", href: "/about" },
+            { label: "Contact", href: "/contact" },
+            { label: "Shipping", href: "/shipping" },
+            { label: "Returns", href: "/returns" },
+            { label: "Privacy", href: "/privacy" },
+          ],
+        },
+        socials: {
+          instagram: { type: String, trim: true, default: "" },
+          tiktok: { type: String, trim: true, default: "" },
+          facebook: { type: String, trim: true, default: "" },
+          x: { type: String, trim: true, default: "" },
+          whatsapp: { type: String, trim: true, default: "" },
+        },
       },
 
       // Site-wide announcement bar (renders above the header on every page)
@@ -84,6 +142,7 @@ const organizationSchema = new Schema(
             {
               _id: false,
               id: { type: String, required: true },
+              visible: { type: Boolean, default: true },
               type: {
                 type: String,
                 required: true,
@@ -97,6 +156,8 @@ const organizationSchema = new Schema(
                   "featured-category",
                   "image-text",
                   "announcement",
+                  "faq",
+                  "newsletter",
                 ],
               },
               config: { type: mongoose.Schema.Types.Mixed, default: {} },

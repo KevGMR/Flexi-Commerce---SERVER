@@ -30,6 +30,8 @@ const HOMEPAGE_SECTION_TYPES = [
   "featured-category",
   "image-text",
   "announcement",
+  "faq",
+  "newsletter",
 ];
 /**
  * Validate the homepage.sections array. Returns { ok: true, sections } on
@@ -75,6 +77,7 @@ function validateHomepageSections(input) {
     sections.push({
       id: s.id,
       type: s.type,
+      visible: s.visible !== false,
       config: check.config,
     });
   }
@@ -106,6 +109,7 @@ function validateSectionConfig(type, config, i) {
           ctaHref: str(config.ctaHref, 300),
           imageUrl: str(config.imageUrl, 600),
           imageUrlMobile: str(config.imageUrlMobile, 600),
+          alt: str(config.alt, 120),
           align,
           fullHeight: config.fullHeight === true,
         },
@@ -210,6 +214,7 @@ function validateSectionConfig(type, config, i) {
           body: str(config.body, 2000),
           imageUrl: str(config.imageUrl, 600),
           imageUrlMobile: str(config.imageUrlMobile, 600),
+          alt: str(config.alt, 120),
           imagePosition: position,
           ctaLabel: str(config.ctaLabel, 40),
           ctaHref: str(config.ctaHref, 300),
@@ -226,6 +231,43 @@ function validateSectionConfig(type, config, i) {
         config: {
           text: str(config.text, 200),
           href: str(config.href, 300),
+          tone,
+        },
+      };
+    }
+
+    case "faq": {
+      const items = Array.isArray(config.items)
+        ? config.items
+            .slice(0, 12)
+            .map((it) => ({
+              question: str(it?.question, 200),
+              answer: str(it?.answer, 1000),
+            }))
+            .filter((it) => it.question.trim() || it.answer.trim())
+        : [];
+      return {
+        ok: true,
+        config: {
+          heading: str(config.heading, 120),
+          subheading: str(config.subheading, 240),
+          items,
+        },
+      };
+    }
+
+    case "newsletter": {
+      const tone = ["brand", "accent", "muted"].includes(config.tone)
+        ? config.tone
+        : "muted";
+      return {
+        ok: true,
+        config: {
+          heading: str(config.heading, 120),
+          subheading: str(config.subheading, 240),
+          placeholder: str(config.placeholder, 80),
+          buttonLabel: str(config.buttonLabel, 40),
+          successMessage: str(config.successMessage, 200),
           tone,
         },
       };
@@ -612,6 +654,8 @@ router.put("/:organizationId", verifyToken, async (req, res) => {
         "primaryColor",
         "accentColor",
         "headerLayout",
+        "navigation",
+        "footer",
         "homepage",
         "announcement",
         "paymentMethods",
@@ -651,6 +695,59 @@ router.put("/:organizationId", verifyToken, async (req, res) => {
           text,
           href,
           isActive: raw.isActive !== false,
+        };
+      }
+
+      const sanitizeLinks = (list, max = 8) => {
+        if (!Array.isArray(list)) return [];
+        return list
+          .slice(0, max)
+          .map((item) => ({
+            label:
+              typeof item?.label === "string"
+                ? item.label.trim().slice(0, 40)
+                : "",
+            href:
+              typeof item?.href === "string"
+                ? item.href.trim().slice(0, 300)
+                : "",
+          }))
+          .filter(
+            (item) =>
+              item.label &&
+              item.href &&
+              /^\/|^https?:\/\//.test(item.href),
+          );
+      };
+
+      if (website.navigation !== undefined) {
+        nextWebsite.navigation = sanitizeLinks(website.navigation, 8);
+      }
+
+      if (website.footer !== undefined) {
+        const rawFooter = website.footer || {};
+        const rawSocials = rawFooter.socials || {};
+        const cleanSocial = (val) => {
+          const s = typeof val === "string" ? val.trim().slice(0, 300) : "";
+          return s && /^https?:\/\//i.test(s) ? s : "";
+        };
+
+        nextWebsite.footer = {
+          shopLinks:
+            rawFooter.shopLinks !== undefined
+              ? sanitizeLinks(rawFooter.shopLinks, 8)
+              : current.footer?.shopLinks || [],
+          infoLinks:
+            rawFooter.infoLinks !== undefined
+              ? sanitizeLinks(rawFooter.infoLinks, 8)
+              : current.footer?.infoLinks || [],
+          socials: {
+            instagram: cleanSocial(rawSocials.instagram),
+            tiktok: cleanSocial(rawSocials.tiktok),
+            facebook: cleanSocial(rawSocials.facebook),
+            x: cleanSocial(rawSocials.x),
+            whatsapp: cleanSocial(rawSocials.whatsapp),
+          },
         };
       }
 
@@ -743,6 +840,18 @@ router.put("/:organizationId", verifyToken, async (req, res) => {
       ) {
         return res.status(400).json({
           error: "headerLayout must be 'centered' or 'left'",
+        });
+      }
+
+      if (
+        nextWebsite.fontPairing !== undefined &&
+        !["modern", "editorial", "luxury", "mono"].includes(
+          nextWebsite.fontPairing,
+        )
+      ) {
+        return res.status(400).json({
+          error:
+            "fontPairing must be 'modern', 'editorial', 'luxury', or 'mono'",
         });
       }
 

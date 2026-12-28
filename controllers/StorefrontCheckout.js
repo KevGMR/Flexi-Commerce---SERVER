@@ -79,7 +79,7 @@ function getDecryptedDaraja(org) {
     shortcode: d.shortcode,
     passkey: secretBox.decrypt(d.passkey),
     transactionType: d.transactionType || "CustomerPayBillOnline",
-    callbackSecret: d.callbackSecret,
+    callbackSecret: d.callbackSecret ? secretBox.decrypt(d.callbackSecret) : null,
   };
 }
 
@@ -336,9 +336,7 @@ router.post("/checkout", async (req, res) => {
 
     // Load full org including decrypted daraja fields
     const fullOrg = await Organization.findById(organizationId)
-      .select(
-        "+daraja.consumerKey +daraja.consumerSecret +daraja.passkey daraja name slug settings website",
-      )
+      .select("+daraja.consumerKey +daraja.consumerSecret +daraja.passkey +daraja.callbackSecret daraja name slug settings website")
       .lean();
 
     if (!fullOrg) {
@@ -371,7 +369,7 @@ router.post("/checkout", async (req, res) => {
     }
 
     const locationId = await resolveLocationId(org, req.query.locationId);
-    
+
     if (!locationId) {
       return res.status(400).json({
         error: "No active location available for this storefront",
@@ -544,6 +542,7 @@ router.post("/checkout", async (req, res) => {
         accountReference: receiptNumber.slice(-12),
         transactionDesc: "Order Payment",
         callbackUrl,
+        transactionType: darajaCreds.transactionType
       });
     } catch (stkErr) {
       sale.paymentStatus = "failed";

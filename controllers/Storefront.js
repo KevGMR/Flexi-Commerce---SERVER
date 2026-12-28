@@ -1,3 +1,4 @@
+// server/controllers/Storefront.js
 const express = require("express");
 const mongoose = require("mongoose");
 const router = express.Router();
@@ -233,7 +234,7 @@ async function loadVariantsByProduct(productIds, organizationId) {
 // GET /storefront/orgs/by-host?host=...
 // ---------------------------------------------------------------------------
 
-router.get("/orgs/by-host", async (req, res) => {
+router.get("/orgs/by-host", async (req, res) => {param
   try {
     const { host } = req.query;
     if (!host) {
@@ -644,6 +645,37 @@ router.get("/org", async (req, res) => {
           primaryColor: org.website?.primaryColor || "#111111",
           accentColor: org.website?.accentColor || "#2563eb",
           headerLayout: org.website?.headerLayout || "left",
+          navigation: Array.isArray(org.website?.navigation)
+            ? org.website.navigation
+            : [
+                { label: "Shop", href: "/products" },
+                { label: "Collections", href: "/collections" },
+              ],
+          footer: {
+            shopLinks: Array.isArray(org.website?.footer?.shopLinks)
+              ? org.website.footer.shopLinks
+              : [
+                  { label: "Shop", href: "/products" },
+                  { label: "Collections", href: "/collections" },
+                  { label: "Cart", href: "/cart" },
+                ],
+            infoLinks: Array.isArray(org.website?.footer?.infoLinks)
+              ? org.website.footer.infoLinks
+              : [
+                  { label: "About", href: "/about" },
+                  { label: "Contact", href: "/contact" },
+                  { label: "Shipping", href: "/shipping" },
+                  { label: "Returns", href: "/returns" },
+                  { label: "Privacy", href: "/privacy" },
+                ],
+            socials: {
+              instagram: org.website?.footer?.socials?.instagram || "",
+              tiktok: org.website?.footer?.socials?.tiktok || "",
+              facebook: org.website?.footer?.socials?.facebook || "",
+              x: org.website?.footer?.socials?.x || "",
+              whatsapp: org.website?.footer?.socials?.whatsapp || "",
+            },
+          },
           published: org.website?.published === true,
           announcement: {
             text: ann.text || null,
@@ -664,6 +696,27 @@ router.get("/org", async (req, res) => {
   } catch (error) {
     console.error("[Storefront] org error:", error);
     return res.status(500).json({ error: "Failed to fetch organization" });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /storefront/newsletter
+// ---------------------------------------------------------------------------
+
+router.post("/newsletter", async (req, res) => {
+  try {
+    const email = String(req.body?.email || "")
+      .trim()
+      .toLowerCase();
+    if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      return res.status(400).json({ error: "Please enter a valid email address" });
+    }
+
+    // Store or forward subscriber here (e.g. Customer/Subscriber model or Brevo API)
+    return res.status(200).json({ success: true });
+  } catch (error) {
+    console.error("[Storefront] newsletter error:", error);
+    return res.status(500).json({ error: "Failed to subscribe" });
   }
 });
 
