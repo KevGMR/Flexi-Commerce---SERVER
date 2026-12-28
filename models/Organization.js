@@ -2,6 +2,17 @@ const mongoose = require("mongoose");
 const { Schema } = mongoose;
 const { paymentMethodSchema, defaultOrgPaymentMethods } = require("./PaymentMethod");
 
+const pageDocSchema = new Schema(
+  {
+    _id: false,
+    title: { type: String, trim: true, default: "" },
+    seoDescription: { type: String, trim: true, default: "" },
+    doc: { type: Schema.Types.Mixed, default: () => ({ type: "doc", content: [] }) },
+    updatedAt: { type: Date, default: null },
+  },
+  { _id: false }
+);
+
 const organizationSchema = new Schema(
   {
     name: {
@@ -37,8 +48,6 @@ const organizationSchema = new Schema(
         default: "inclusive",
       },
     },
-
-    // Website builder placeholder
 
     // Website / storefront
     website: {
@@ -131,9 +140,9 @@ const organizationSchema = new Schema(
       paymentMethods: {
         type: [paymentMethodSchema],
         default: defaultOrgPaymentMethods,
-      },  
+      },
 
-      // NEW — homepage builder
+      // Homepage builder
       homepage: {
         sections: {
           type: [
@@ -146,6 +155,7 @@ const organizationSchema = new Schema(
                 required: true,
                 enum: [
                   "hero",
+                  "hero-slider",
                   "featured-products",
                   "collection",
                   "rich-text",
@@ -164,10 +174,18 @@ const organizationSchema = new Schema(
           default: [],
         },
       },
+
+      // CMS static pages (Tiptap JSON docs)
+      pages: {
+        about: { type: pageDocSchema, default: () => ({}) },
+        contact: { type: pageDocSchema, default: () => ({}) },
+        shipping: { type: pageDocSchema, default: () => ({}) },
+        returns: { type: pageDocSchema, default: () => ({}) },
+        privacy: { type: pageDocSchema, default: () => ({}) },
+      },
     },
 
     // M-Pesa Daraja integration (per-org credentials)
-    // Secret fields are AES-256-GCM encrypted at rest via services/secretBox.
     daraja: {
       enabled: { type: Boolean, default: false },
       environment: {
@@ -175,21 +193,16 @@ const organizationSchema = new Schema(
         enum: ["sandbox", "production"],
         default: "sandbox",
       },
-      consumerKey: String,      // encrypted
-      consumerSecret: String,   // encrypted
-      shortcode: String,        // Paybill or Till
-      passkey: String,          // encrypted
+      consumerKey: String,
+      consumerSecret: String,
+      shortcode: String,
+      passkey: String,
       transactionType: {
         type: String,
         enum: ["CustomerPayBillOnline", "CustomerBuyGoodsOnline"],
         default: "CustomerPayBillOnline",
       },
-      // Random per-org secret appended to the callback URL as ?key=
-      // Used to verify that callbacks actually came from Safaricom.
       callbackSecret: String,
-      // Whether the POS should offer the M-Pesa STK prompt at all.
-      // This is the org-level default; locations can override per-till.
-      // Requires daraja.enabled to be true for the tile to actually appear.
       mpesaStkEnabled: { type: Boolean, default: false },
     },
 
@@ -244,7 +257,7 @@ const organizationSchema = new Schema(
       {
         key: String,
         namespace: { type: String, default: "custom" },
-        options: [String], // Preset values like ["Red", "Blue", "Green"]
+        options: [String],
       },
     ],
   },

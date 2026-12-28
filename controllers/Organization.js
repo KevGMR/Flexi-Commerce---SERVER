@@ -1,4 +1,3 @@
-// server/controllers/Organization.js
 const express = require("express");
 const crypto = require("crypto");
 
@@ -22,6 +21,7 @@ const VALID_TAX_MODES = ["inclusive", "exclusive"];
 
 const HOMEPAGE_SECTION_TYPES = [
   "hero",
+  "hero-slider",
   "featured-products",
   "collection",
   "rich-text",
@@ -33,6 +33,172 @@ const HOMEPAGE_SECTION_TYPES = [
   "faq",
   "newsletter",
 ];
+
+const PAGE_SLUGS = ["about", "contact", "shipping", "returns", "privacy"];
+const MAX_PAGE_BLOCKS = 100;
+const MAX_PAGE_TEXT_CHARS = 20000;
+const ALLOWED_LINK_RE = /^(\/|https?:\/\/|mailto:|tel:)/i;
+const ALLOWED_CTA_HREF_RE = /^(\/|https?:\/\/)/i;
+
+function isSafeHref(val, pattern = ALLOWED_LINK_RE) {
+  if (typeof val !== "string") return false;
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  if (/^(javascript|data|vbscript):/i.test(trimmed)) return false;
+  return pattern.test(trimmed);
+}
+
+function sanitizeTiptapNode(node, depth, stats) {
+  if (!node || typeof node !== "object" || depth > 6) return null;
+  if (stats.blocks >= MAX_PAGE_BLOCKS || stats.chars >= MAX_PAGE_TEXT_CHARS) {
+    return null;
+  }
+
+  const type = node.type;
+  if (type === "text") {
+    if (typeof node.text !== "string") return null;
+    const remaining = MAX_PAGE_TEXT_CHARS - stats.chars;
+    if (remaining <= 0) return null;
+    const text = node.text.slice(0, remaining);
+    stats.chars += text.length;
+
+    const marks = Array.isArray(node.marks)
+      ? node.marks
+          .map((m) => {
+            if (!m || typeof m !== "object") return null;
+            if (
+              m.type === "bold" ||
+              m.type === "italic" ||
+              m.type === "strike" ||
+              m.type === "code"
+            ) {
+              return { type: m.type };
+            }
+            if (m.type === "link" && isSafeHref(m.attrs?.href)) {
+              return {
+                type: "link",
+                attrs: {
+                  href: m.attrs.href.trim().slice(0, 500),
+                  target: m.attrs?.target === "_blank" ? "_blank" : null,
+                },
+              };
+            }
+            return null;
+          })
+          .filter(Boolean)
+      : undefined;
+
+    return marks && marks.length
+      ? { type: "text", text, marks }
+      : { type: "text", text };
+  }
+
+  const blockTypes = new Set([
+    "paragraph",
+    "heading",
+    "bulletList",
+    "orderedList",
+    "listItem",
+    "blockquote",
+    "codeBlock",
+    "horizontalRule",
+    "image",
+  ]);
+  if (!blockTypes.has(type)) return null;
+
+  stats.blocks += 1;
+
+  if (type === "horizontalRule") {
+    return { type: "horizontalRule" };
+  }
+
+  if (type === "image") {
+    const src =
+      typeof node.attrs?.src === "string"
+        ? node.attrs.src.trim().slice(0, 600)
+        : "";
+    if (!isSafeHref(src, ALLOWED_CTA_HREF_RE)) return null;
+    return {
+      type: "image",
+      attrs: {
+        src,
+        alt:
+          typeof node.attrs?.alt === "string"
+            ? node.attrs.alt.slice(0, 200)
+            : "",
+        title:
+          typeof node.attrs?.title === "string"
+            ? node.attrs.title.slice(0, 200)
+            : "",
+      },
+    };
+  }
+
+  const attrs = {};
+  if (type === "heading") {
+    const level = Number(node.attrs?.level);
+    attrs.level = [1, 2, 3, 4].includes(level) ? level : 2;
+  }
+
+  const content = Array.isArray(node.content)
+    ? node.content
+        .map((child) => sanitizeTiptapNode(child, depth + 1, stats))
+        .filter(Boolean)
+    : [];
+
+  return Object.keys(attrs).length
+    ? { type, attrs, content }
+    : { type, content };
+}
+
+function validateWebsitePages(input) {
+  if (input === undefined) return { ok: true, pages: undefined };
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    return { ok: false, error: "website.pages must be an object" };
+  }
+
+  const nextPages = {};
+  for (const slug of PAGE_SLUGS) {
+    const raw = input[slug];
+    if (!raw || typeof raw !== "object") {
+      nextPages[slug] = {
+        title: "",
+        seoDescription: "",
+        doc: { type: "doc", content: [] },
+        updatedAt: null,
+      };
+      continue;
+    }
+
+    const title =
+      typeof raw.title === "string" ? raw.title.trim().slice(0, 140) : "";
+    const seoDescription =
+      typeof raw.seoDescription === "string"
+        ? raw.seoDescription.trim().slice(0, 320)
+        : "";
+
+    const rawDoc =
+      raw.doc && typeof raw.doc === "object"
+        ? raw.doc
+        : { type: "doc", content: [] };
+    const stats = { blocks: 0, chars: 0 };
+    const content = Array.isArray(rawDoc.content)
+      ? rawDoc.content
+          .map((node) => sanitizeTiptapNode(node, 1, stats))
+          .filter(Boolean)
+      : [];
+
+    nextPages[slug] = {
+      title,
+      seoDescription,
+      doc: { type: "doc", content },
+      updatedAt: new Date(),
+    };
+  }
+
+  return { ok: true, pages: nextPages };
+}
+
 /**
  * Validate the homepage.sections array. Returns { ok: true, sections } on
  * success, { ok: false, error } on failure. Rejects unknown types and
@@ -112,6 +278,57 @@ function validateSectionConfig(type, config, i) {
           alt: str(config.alt, 120),
           align,
           fullHeight: config.fullHeight === true,
+        },
+      };
+    }
+
+    case "hero-slider": {
+      const navStyle = ["arrows", "pills", "both", "none"].includes(
+        config.navigationStyle,
+      )
+        ? config.navigationStyle
+        : "both";
+      const rawSlides = Array.isArray(config.slides)
+        ? config.slides.slice(0, 8)
+        : [];
+      const slides = rawSlides.map((sl) => {
+        const s = sl && typeof sl === "object" ? sl : {};
+        const align = ["left", "center", "right"].includes(s.align)
+          ? s.align
+          : "left";
+        const ctaHrefRaw = str(s.ctaHref, 300).trim();
+        const ctaHref = isSafeHref(ctaHrefRaw, ALLOWED_CTA_HREF_RE)
+          ? ctaHrefRaw
+          : "";
+        const imageUrlRaw = str(s.imageUrl, 600).trim();
+        const imageUrl = isSafeHref(imageUrlRaw, ALLOWED_CTA_HREF_RE)
+          ? imageUrlRaw
+          : "";
+        const imageUrlMobileRaw = str(s.imageUrlMobile, 600).trim();
+        const imageUrlMobile = isSafeHref(imageUrlMobileRaw, ALLOWED_CTA_HREF_RE)
+          ? imageUrlMobileRaw
+          : "";
+        return {
+          eyebrow: str(s.eyebrow, 40),
+          heading: str(s.heading, 120),
+          subheading: str(s.subheading, 240),
+          ctaLabel: str(s.ctaLabel, 40),
+          ctaHref,
+          imageUrl,
+          imageUrlMobile,
+          alt: str(s.alt, 120),
+          align,
+        };
+      });
+
+      return {
+        ok: true,
+        config: {
+          autoplay: config.autoplay !== false,
+          intervalMs: num(config.intervalMs, 1000, 30000, 5000),
+          fullHeight: config.fullHeight === true,
+          navigationStyle: navStyle,
+          slides,
         },
       };
     }
@@ -296,19 +513,11 @@ const {
   getRefreshCookieOptions,
 } = require("../utils/tokenManager");
 
-/**
- * POST /organizations/:organizationId/switch
- * Re-issues the access token (and rotates the refresh token) for a
- * different organization the caller is a member of. Without rotating
- * the refresh token, the next /refresh call re-signs the OLD org's
- * token — the classic "switch reverts after 15 minutes" bug.
- */
 router.post("/:organizationId/switch", verifyToken, extractDeviceId, async (req, res) => {
   try {
     const { organizationId } = req.params;
     const userId = req.user.userId;
 
-    // Confirm active membership before issuing anything.
     const membership = await UserOrganization.findOne({
       userId,
       organizationId,
@@ -331,17 +540,12 @@ router.post("/:organizationId/switch", verifyToken, extractDeviceId, async (req,
         .json({ error: "Organization not found or inactive" });
     }
 
-    // Effective permissions for the target org (role + customPermissions).
     const effective = await getEffectivePermissionsForMembership({
       userId,
       organizationId,
     });
     const perms = effective?.permissions || membership.permissions || [];
 
-    // Revoke ALL current device refresh tokens before rotating. If we
-    // don't revoke, /refresh re-signs an access token bound to the OLD
-    // org, and the switch silently reverts after the access token
-    // expires (~15 min).
     await RefreshToken.updateMany(
       { userId, deviceId: req.deviceId, revoked: false },
       {
@@ -370,7 +574,6 @@ router.post("/:organizationId/switch", verifyToken, extractDeviceId, async (req,
 
     res.cookie("refreshToken", newRefreshToken, getRefreshCookieOptions());
 
-    // Full org list so the client stores the fresh set (multi-org fix).
     const allMemberships = await UserOrganization.find({
       userId,
       status: "active",
@@ -413,10 +616,6 @@ router.post("/:organizationId/switch", verifyToken, extractDeviceId, async (req,
   }
 });
 
-/**
- * Get current organization details
- * GET /organizations/:organizationId
- */
 router.get("/:organizationId", verifyToken, async (req, res) => {
   try {
     const org = await Organization.findById(req.params.organizationId)
@@ -427,7 +626,6 @@ router.get("/:organizationId", verifyToken, async (req, res) => {
       return res.status(404).json({ error: "Organization not found" });
     }
 
-    // Verify user has access to this org
     const membership = await UserOrganization.findOne({
       userId: req.user.userId,
       organizationId: req.params.organizationId,
@@ -442,16 +640,11 @@ router.get("/:organizationId", verifyToken, async (req, res) => {
       organizationId: req.params.organizationId,
     });
 
-    // Mask Daraja secret fields before returning.
-    // Secret fields are: consumerKey, consumerSecret, passkey.
-    // We never expose them, only whether they're set + a short preview.
     const orgForClient = { ...org };
     if (orgForClient.daraja) {
       const d = orgForClient.daraja;
       const preview = (val) => {
         if (!val || typeof val !== "string") return { set: false, preview: "" };
-        // Show last 4 of the ciphertext — it's an opaque blob to the client
-        // but gives the admin a visual "yes something is stored" cue.
         return { set: true, preview: `…${val.slice(-4)}` };
       };
       orgForClient.daraja = {
@@ -481,10 +674,6 @@ router.get("/:organizationId", verifyToken, async (req, res) => {
   }
 });
 
-/**
- * Update organization settings
- * PUT /organizations/:organizationId
- */
 router.put("/:organizationId", verifyToken, async (req, res) => {
   try {
     const { name, slug, settings, website } = req.body;
@@ -554,17 +743,11 @@ router.put("/:organizationId", verifyToken, async (req, res) => {
       };
     }
 
-    // Daraja credentials — top-level field, not under website.
-    // Secrets are encrypted at rest. Reads are masked in GET handler.
     if (req.body.daraja !== undefined) {
       const incoming = req.body.daraja || {};
       const current = org.daraja || {};
-
       const nextDaraja = { ...current };
 
-      // Hardening: if callbackSecret exists but isn't a valid encrypted
-      // payload, re-encrypt it. Catches orgs whose callbackSecret was
-      // written as plaintext by an earlier script.
       if (nextDaraja.callbackSecret) {
         let needsReencrypt = false;
         try {
@@ -610,8 +793,6 @@ router.put("/:organizationId", verifyToken, async (req, res) => {
         nextDaraja.mpesaStkEnabled = incoming.mpesaStkEnabled === true;
       }
 
-      // Secret fields: only re-encrypt if a non-empty string is provided.
-      // Sending "" or null clears the field. Omitting the field keeps it.
       const secretFields = ["consumerKey", "consumerSecret", "passkey"];
       for (const field of secretFields) {
         if (incoming[field] === undefined) continue;
@@ -627,7 +808,6 @@ router.put("/:organizationId", verifyToken, async (req, res) => {
         nextDaraja[field] = secretBox.encrypt(incoming[field]);
       }
 
-      // Generate a callback secret if enabling Daraja and none exists.
       const willBeEnabled = nextDaraja.enabled === true;
       if (willBeEnabled && !nextDaraja.callbackSecret) {
         nextDaraja.callbackSecret = secretBox.encrypt(
@@ -641,26 +821,26 @@ router.put("/:organizationId", verifyToken, async (req, res) => {
     if (website !== undefined) {
       const current = org.website || {};
 
-      // Only allow known keys — prevents accidentally writing arbitrary fields
-     const allowed = [
-      "subdomain",
-      "domain",
-      "domainVerified",
-      "domainVerification",
-      "published",
-      "logoUrl",
-      "faviconUrl",
-      "tagline",
-      "primaryColor",
-      "accentColor",
-      "fontPairing",
-      "headerLayout",
-      "navigation",
-      "footer",
-      "homepage",
-      "announcement",
-      "paymentMethods",
-    ];
+      const allowed = [
+        "subdomain",
+        "domain",
+        "domainVerified",
+        "domainVerification",
+        "published",
+        "logoUrl",
+        "faviconUrl",
+        "tagline",
+        "primaryColor",
+        "accentColor",
+        "fontPairing",
+        "headerLayout",
+        "navigation",
+        "footer",
+        "homepage",
+        "pages",
+        "announcement",
+        "paymentMethods",
+      ];
 
       const nextWebsite = { ...current };
       for (const key of allowed) {
@@ -669,7 +849,6 @@ router.put("/:organizationId", verifyToken, async (req, res) => {
         }
       }
 
-      // Homepage sections validation
       if (website.homepage !== undefined) {
         const sectionsResult = validateHomepageSections(website.homepage?.sections);
         if (!sectionsResult.ok) {
@@ -678,14 +857,20 @@ router.put("/:organizationId", verifyToken, async (req, res) => {
         nextWebsite.homepage = { sections: sectionsResult.sections };
       }
 
-      // Site-wide announcement validation
+      if (website.pages !== undefined) {
+        const pagesResult = validateWebsitePages(website.pages);
+        if (!pagesResult.ok) {
+          return res.status(400).json({ error: pagesResult.error });
+        }
+        nextWebsite.pages = pagesResult.pages;
+      }
+
       if (website.announcement !== undefined) {
         const raw = website.announcement || {};
         const text =
           typeof raw.text === "string" ? raw.text.slice(0, 200).trim() : "";
         const href =
           typeof raw.href === "string" ? raw.href.slice(0, 300).trim() : "";
-        // Allow empty href; if non-empty, must start with / or http(s)://
         if (href && !/^\/|^https?:\/\//.test(href)) {
           return res.status(400).json({
             error:
@@ -752,7 +937,6 @@ router.put("/:organizationId", verifyToken, async (req, res) => {
         };
       }
 
-      // Payment methods — array of { key, label, icon, enabled, isDefault, custom }
       if (website.paymentMethods !== undefined) {
         if (!Array.isArray(website.paymentMethods)) {
           return res
@@ -815,7 +999,6 @@ router.put("/:organizationId", verifyToken, async (req, res) => {
         nextWebsite.paymentMethods = cleaned;
       }
 
-      // Validate color hex if provided
       const hexPattern = /^#[0-9a-fA-F]{6}$/;
       if (
         nextWebsite.primaryColor &&
@@ -834,7 +1017,6 @@ router.put("/:organizationId", verifyToken, async (req, res) => {
         });
       }
 
-      // Validate headerLayout enum
       if (
         nextWebsite.headerLayout !== undefined &&
         !["centered", "left"].includes(nextWebsite.headerLayout)
@@ -856,7 +1038,6 @@ router.put("/:organizationId", verifyToken, async (req, res) => {
         });
       }
 
-      // Validate subdomain if provided
       if (nextWebsite.subdomain !== undefined) {
         const clean = String(nextWebsite.subdomain).toLowerCase().trim();
         if (clean && !/^[a-z0-9][a-z0-9-]*[a-z0-9]$/.test(clean)) {
@@ -868,7 +1049,6 @@ router.put("/:organizationId", verifyToken, async (req, res) => {
         nextWebsite.subdomain = clean;
       }
 
-      // Validate domain if provided (loose — full validation at verification time)
       if (nextWebsite.domain !== undefined) {
         const clean = String(nextWebsite.domain).toLowerCase().trim();
         if (clean && !/^[a-z0-9.-]+\.[a-z]{2,}$/.test(clean)) {
@@ -909,16 +1089,6 @@ router.put("/:organizationId", verifyToken, async (req, res) => {
   }
 });
 
-/**
- * Add a custom domain via Vercel.
- * POST /organizations/:organizationId/website/domain
- * Body: { domain: "shop.example.com" }
- *
- * On Vercel success: saves website.domain + DNS hints, domainVerified=false.
- * On Vercel failure: still saves website.domain so the user can configure
- *   manually, and surfaces the error alongside DNS hints we can compute
- *   locally.
- */
 router.post("/:organizationId/website/domain", verifyToken, async (req, res) => {
   try {
     const { domain } = req.body || {};
@@ -958,7 +1128,6 @@ router.post("/:organizationId/website/domain", verifyToken, async (req, res) => 
       return res.status(404).json({ error: "Organization not found" });
     }
 
-    // Guard against another org already owning this domain
     const conflict = await Organization.findOne({
       "website.domain": clean,
       _id: { $ne: org._id },
@@ -986,7 +1155,6 @@ router.post("/:organizationId/website/domain", verifyToken, async (req, res) => 
         "Vercel integration not configured on the server. Set VERCEL_API_TOKEN and STOREFRONT_PROJECT_ID, or configure the domain manually.";
     }
 
-    // Merge the domain into the existing website doc
     const current = org.website || {};
     const nextWebsite = { ...current };
     nextWebsite.domain = clean;
@@ -1004,10 +1172,6 @@ router.post("/:organizationId/website/domain", verifyToken, async (req, res) => 
         error: "",
       };
     } else {
-      // Manual fallback — we can't ask Vercel for the exact TXT challenge.
-      // Provide the well-known verification CNAME target so the customer
-      // can at least point DNS correctly; verification will require an
-      // admin follow-up once Vercel is configured.
       nextWebsite.domainVerification = {
         txtName: "",
         txtValue: "",
@@ -1045,10 +1209,6 @@ router.post("/:organizationId/website/domain", verifyToken, async (req, res) => 
   }
 });
 
-/**
- * Check verification status against Vercel.
- * GET /organizations/:organizationId/website/domain/status
- */
 router.get(
   "/:organizationId/website/domain/status",
   verifyToken,
@@ -1121,10 +1281,6 @@ router.get(
   },
 );
 
-/**
- * Remove the custom domain.
- * DELETE /organizations/:organizationId/website/domain
- */
 router.delete(
   "/:organizationId/website/domain",
   verifyToken,
@@ -1203,10 +1359,6 @@ router.delete(
   },
 );
 
-/**
- * Invite user to organization
- * POST /organizations/:organizationId/invite
- */
 router.post("/:organizationId/invite", verifyToken, async (req, res) => {
   try {
     const { email, role = "Employee", locations = [] } = req.body;
@@ -1215,7 +1367,6 @@ router.post("/:organizationId/invite", verifyToken, async (req, res) => {
       return res.status(400).json({ error: "Email is required" });
     }
 
-    // Verify user has permission to invite (Owner/Manager or MANAGE_USERS permission)
     const membership = await UserOrganization.findOne({
       userId: req.user.userId,
       organizationId: req.params.organizationId,
@@ -1236,7 +1387,6 @@ router.post("/:organizationId/invite", verifyToken, async (req, res) => {
       return res.status(404).json({ error: "Organization not found" });
     }
 
-    // Validate locations if provided
     if (locations.length > 0) {
       const Location = require("../models/Location");
       const validLocations = await Location.countDocuments({
@@ -1251,7 +1401,6 @@ router.post("/:organizationId/invite", verifyToken, async (req, res) => {
       }
     }
 
-    // Check if user already member
     const existingUser = await User.findOne({ email: email.toLowerCase() });
     if (existingUser) {
       const existingMembership = await UserOrganization.findOne({
@@ -1266,7 +1415,6 @@ router.post("/:organizationId/invite", verifyToken, async (req, res) => {
       }
     }
 
-    // Check for pending invitation
     const existingInvite = await Invitation.findOne({
       email: email.toLowerCase(),
       organizationId: req.params.organizationId,
@@ -1280,12 +1428,10 @@ router.post("/:organizationId/invite", verifyToken, async (req, res) => {
       });
     }
 
-    // Create invitation
     const token = crypto.randomBytes(32).toString("hex");
     const expiresAt = new Date();
-    expiresAt.setDate(expiresAt.getDate() + 7); // 7 day expiry
+    expiresAt.setDate(expiresAt.getDate() + 7);
 
-    // Use live role permissions for invitations
     const permissions = await getMembershipPermissionsForRole(role);
 
     const invitation = new Invitation({
@@ -1301,7 +1447,6 @@ router.post("/:organizationId/invite", verifyToken, async (req, res) => {
 
     await invitation.save();
 
-    // Send invitation email with accept URL
     const inviter = await User.findById(req.user.userId).lean();
     const invitationUrl = `${process.env.CLIENT_URL}/auth/accept-invitation?token=${encodeURIComponent(token)}`;
 
@@ -1332,15 +1477,10 @@ router.post("/:organizationId/invite", verifyToken, async (req, res) => {
   }
 });
 
-/**
- * Get organization invitations
- * GET /organizations/:organizationId/invitations
- */
 router.get("/:organizationId/invitations", verifyToken, async (req, res) => {
   try {
     const { status } = req.query;
 
-    // Verify user has permission
     const membership = await UserOrganization.findOne({
       userId: req.user.userId,
       organizationId: req.params.organizationId,
@@ -1356,13 +1496,10 @@ router.get("/:organizationId/invitations", verifyToken, async (req, res) => {
       });
     }
 
-    // Build query
     const query = { organizationId: req.params.organizationId };
 
-    // Handle status filter
     if (status && status !== "all") {
       if (status === "expired") {
-        // Get pending invitations that have expired
         query.status = "pending";
         query.expiresAt = { $lt: new Date() };
       } else {
@@ -1370,7 +1507,6 @@ router.get("/:organizationId/invitations", verifyToken, async (req, res) => {
       }
     }
 
-    // Fetch invitations
     const invitations = await Invitation.find(query)
       .populate("invitedBy", "fullname email")
       .sort({ createdAt: -1 })
@@ -1385,10 +1521,6 @@ router.get("/:organizationId/invitations", verifyToken, async (req, res) => {
   }
 });
 
-/**
- * Revoke an invitation
- * DELETE /organizations/:organizationId/invitations/:invitationId
- */
 router.delete(
   "/:organizationId/invitations/:invitationId",
   verifyToken,
@@ -1396,12 +1528,10 @@ router.delete(
     try {
       const mongoose = require("mongoose");
 
-      // Validate invitationId format
       if (!mongoose.isValidObjectId(req.params.invitationId)) {
         return res.status(400).json({ error: "Invalid invitation ID" });
       }
 
-      // Verify user has permission
       const membership = await UserOrganization.findOne({
         userId: req.user.userId,
         organizationId: req.params.organizationId,
@@ -1417,7 +1547,6 @@ router.delete(
         });
       }
 
-      // Find invitation
       const invitation = await Invitation.findOne({
         _id: req.params.invitationId,
         organizationId: req.params.organizationId,
@@ -1427,18 +1556,15 @@ router.delete(
         return res.status(404).json({ error: "Invitation not found" });
       }
 
-      // Can only revoke pending invitations
       if (invitation.status !== "pending") {
         return res.status(400).json({
           error: `Cannot revoke ${invitation.status} invitation`,
         });
       }
 
-      // Update status to revoked
       invitation.status = "revoked";
       await invitation.save();
 
-      // Log audit event
       await logTokenEvent(
         req.user.userId,
         req.params.organizationId,
@@ -1461,10 +1587,6 @@ router.delete(
   },
 );
 
-/**
- * Resend an invitation
- * POST /organizations/:organizationId/invitations/:invitationId/resend
- */
 router.post(
   "/:organizationId/invitations/:invitationId/resend",
   verifyToken,
@@ -1472,12 +1594,10 @@ router.post(
     try {
       const mongoose = require("mongoose");
 
-      // Validate invitationId format
       if (!mongoose.isValidObjectId(req.params.invitationId)) {
         return res.status(400).json({ error: "Invalid invitation ID" });
       }
 
-      // Verify user has permission
       const membership = await UserOrganization.findOne({
         userId: req.user.userId,
         organizationId: req.params.organizationId,
@@ -1493,7 +1613,6 @@ router.post(
         });
       }
 
-      // Find invitation
       const invitation = await Invitation.findOne({
         _id: req.params.invitationId,
         organizationId: req.params.organizationId,
@@ -1503,24 +1622,20 @@ router.post(
         return res.status(404).json({ error: "Invitation not found" });
       }
 
-      // Can only resend pending invitations
       if (invitation.status !== "pending") {
         return res.status(400).json({
           error: `Cannot resend ${invitation.status} invitation`,
         });
       }
 
-      // Extend expiry by 7 days
       const newExpiresAt = new Date();
       newExpiresAt.setDate(newExpiresAt.getDate() + 7);
       invitation.expiresAt = newExpiresAt;
       await invitation.save();
 
-      // Get organization and inviter details
       const org = await Organization.findById(req.params.organizationId);
       const inviter = await User.findById(invitation.invitedBy).lean();
 
-      // Send invitation email
       const invitationUrl = `${process.env.CLIENT_URL}/auth/accept-invitation?token=${encodeURIComponent(invitation.token)}`;
       await sendOrganizationInvitation(
         invitation.email,
@@ -1530,7 +1645,6 @@ router.post(
         invitationUrl,
       );
 
-      // Log audit event
       await logTokenEvent(
         req.user.userId,
         req.params.organizationId,
@@ -1553,13 +1667,8 @@ router.post(
   },
 );
 
-/**
- * Get organization members
- * GET /organizations/:organizationId/members
- */
 router.get("/:organizationId/members", verifyToken, async (req, res) => {
   try {
-    // Verify user has access
     const membership = await UserOrganization.findOne({
       userId: req.user.userId,
       organizationId: req.params.organizationId,
@@ -1577,7 +1686,7 @@ router.get("/:organizationId/members", verifyToken, async (req, res) => {
       .lean();
 
     const cleanedMembers = members
-      .filter((m) => m.userId) // skip records where user is missing
+      .filter((m) => m.userId)
       .map((m) => ({
         userId: m.userId._id,
         fullname: m.userId.fullname,
@@ -1595,16 +1704,11 @@ router.get("/:organizationId/members", verifyToken, async (req, res) => {
   }
 });
 
-/**
- * Remove member from organization
- * DELETE /organizations/:organizationId/members/:userId
- */
 router.delete(
   "/:organizationId/members/:userId",
   verifyToken,
   async (req, res) => {
     try {
-      // Verify user is owner/manager
       const membership = await UserOrganization.findOne({
         userId: req.user.userId,
         organizationId: req.params.organizationId,
@@ -1616,7 +1720,6 @@ router.delete(
         });
       }
 
-      // Cannot remove owner
       const targetMembership = await UserOrganization.findOne({
         userId: req.params.userId,
         organizationId: req.params.organizationId,
@@ -1657,10 +1760,6 @@ router.delete(
   },
 );
 
-/**
- * Update member's assigned locations
- * PUT /organizations/:organizationId/members/:userId/locations
- */
 router.put(
   "/:organizationId/members/:userId/locations",
   verifyToken,
@@ -1668,7 +1767,6 @@ router.put(
     try {
       const { locations = [] } = req.body;
 
-      // Verify user is owner/manager
       const membership = await UserOrganization.findOne({
         userId: req.user.userId,
         organizationId: req.params.organizationId,
@@ -1680,7 +1778,6 @@ router.put(
         });
       }
 
-      // Validate locations if provided
       if (locations.length > 0) {
         const Location = require("../models/Location");
         const validLocations = await Location.countDocuments({
@@ -1695,7 +1792,6 @@ router.put(
         }
       }
 
-      // Update user's locations
       const targetMembership = await UserOrganization.findOneAndUpdate(
         {
           userId: req.params.userId,
@@ -1731,12 +1827,6 @@ router.put(
   },
 );
 
-/**
- * GET /organizations/:organizationId/daraja/callback-url
- * Return the full callback URL (with decrypted secret) for the admin to
- * paste into Safaricom's Daraja portal. This is the only endpoint that
- * decrypts the callback secret; all other reads are masked.
- */
 router.get(
   "/:organizationId/daraja/callback-url",
   verifyToken,

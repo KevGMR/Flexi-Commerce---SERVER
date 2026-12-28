@@ -721,6 +721,60 @@ router.post("/newsletter", async (req, res) => {
   }
 });
 
+const ALLOWED_PAGE_SLUGS = new Set([
+  "about",
+  "contact",
+  "shipping",
+  "returns",
+  "privacy",
+]);
+
+router.get("/pages/:slug", async (req, res) => {
+  try {
+    const slug = String(req.params.slug || "").toLowerCase().trim();
+    if (!ALLOWED_PAGE_SLUGS.has(slug)) {
+      return res.status(404).json({ error: "Page not found" });
+    }
+
+    const orgSlug =
+      req.get("x-org-slug") ||
+      req.query.org ||
+      process.env.DEFAULT_ORG_SLUG ||
+      "";
+    if (!orgSlug) {
+      return res.status(400).json({ error: "Organization slug is required" });
+    }
+
+    const org = await Organization.findOne({
+      slug: String(orgSlug).toLowerCase().trim(),
+      status: "active",
+    })
+      .select(`name slug website.pages.${slug}`)
+      .lean();
+
+    if (!org) {
+      return res.status(404).json({ error: "Organization not found" });
+    }
+
+    const page = org.website?.pages?.[slug] || {
+      title: "",
+      seoDescription: "",
+      doc: { type: "doc", content: [] },
+      updatedAt: null,
+    };
+
+    return res.status(200).json({
+      slug,
+      organization: { name: org.name, slug: org.slug },
+      page,
+    });
+  } catch (err) {
+    console.error("Error fetching storefront page:", err);
+    return res.status(500).json({ error: "Failed to load page" });
+  }
+});
+
+
 module.exports = router;
 module.exports.resolvePaymentMethods = resolvePaymentMethods;
 module.exports.resolveMpesaStkAvailability = resolveMpesaStkAvailability;
