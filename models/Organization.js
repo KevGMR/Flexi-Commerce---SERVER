@@ -58,8 +58,6 @@ const organizationSchema = new Schema(
       tagline: String,
       primaryColor: { type: String, default: "#111111" },
       accentColor: { type: String, default: "#2563eb" },
-      primaryColor: { type: String, default: "#111111" },
-      accentColor: { type: String, default: "#2563eb" },
       fontPairing: {
         type: String,
         enum: ["modern", "editorial", "luxury", "mono"],

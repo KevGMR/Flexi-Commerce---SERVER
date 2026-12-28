@@ -234,7 +234,7 @@ async function loadVariantsByProduct(productIds, organizationId) {
 // GET /storefront/orgs/by-host?host=...
 // ---------------------------------------------------------------------------
 
-router.get("/orgs/by-host", async (req, res) => {param
+router.get("/orgs/by-host", async (req, res) => {
   try {
     const { host } = req.query;
     if (!host) {
@@ -644,6 +644,7 @@ router.get("/org", async (req, res) => {
           tagline: org.website?.tagline || null,
           primaryColor: org.website?.primaryColor || "#111111",
           accentColor: org.website?.accentColor || "#2563eb",
+          fontPairing: org.website?.fontPairing || "modern",
           headerLayout: org.website?.headerLayout || "left",
           navigation: Array.isArray(org.website?.navigation)
             ? org.website.navigation
